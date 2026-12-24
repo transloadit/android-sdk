@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 / 2026-12-28
+
+- This release needs `com.transloadit.sdk:transloadit:2.2.5`.
+- IDs are now escaped in request addresses. An empty ID, `.` and `..` throw a `LocalOperationException`. Pass IDs unescaped.
+- Assembly URLs must point to an Assembly at the Transloadit API or the configured host. Others throw a `LocalOperationException` before a request is sent. `AndroidTransloadit#getAssemblyByUrl()` still accepts a path on the configured host.
+
 ## 0.2.1 / 2026-10-02
 
 - Fixed the published POM, which declared no dependencies. Apps no longer have to add the Java SDK, the tus clients, and WorkManager by hand ([#23](https://github.com/transloadit/android-sdk/issues/23)).
