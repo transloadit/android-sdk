@@ -56,13 +56,12 @@ public class RemoteSigningStatusTest {
 
     @Test
     public void pollingWorksWithCreationOnlySignatureProvider() throws Exception {
-        try (MockWebServer api = new MockWebServer(); MockWebServer status = new MockWebServer()) {
+        try (MockWebServer api = new MockWebServer()) {
             api.start();
-            status.start();
-            String statusUrl = status.url("/status/" + ASSEMBLY_ID).toString();
+            String statusUrl = api.url("/assemblies/" + ASSEMBLY_ID).toString();
             api.enqueue(assemblyResponse("ASSEMBLY_EXECUTING", statusUrl));
-            status.enqueue(assemblyResponse("ASSEMBLY_EXECUTING", statusUrl));
-            status.enqueue(assemblyResponse("ASSEMBLY_COMPLETED", statusUrl));
+            api.enqueue(assemblyResponse("ASSEMBLY_EXECUTING", statusUrl));
+            api.enqueue(assemblyResponse("ASSEMBLY_COMPLETED", statusUrl));
 
             AtomicInteger signingCalls = new AtomicInteger();
             SignatureProvider provider = paramsJson -> {
@@ -84,13 +83,13 @@ public class RemoteSigningStatusTest {
             assertEquals(1, signingCalls.get());
             assertEquals(provider, transloadit.getSignatureProvider());
             assertTrue(transloadit.isSigningEnabledForTesting());
-            assertEquals(1, api.getRequestCount());
-            assertEquals(2, status.getRequestCount());
+            assertEquals(3, api.getRequestCount());
+            assertEquals("POST", api.takeRequest(1, TimeUnit.SECONDS).getMethod());
             for (int i = 0; i < 2; i++) {
-                RecordedRequest request = status.takeRequest(1, TimeUnit.SECONDS);
+                RecordedRequest request = api.takeRequest(1, TimeUnit.SECONDS);
                 assertNotNull(request);
                 assertEquals("GET", request.getMethod());
-                assertEquals("/status/" + ASSEMBLY_ID, request.getPath());
+                assertEquals("/assemblies/" + ASSEMBLY_ID, request.getPath());
                 assertTrue(request.getHeader("Transloadit-Client").contains("android-sdk:"));
             }
         }
@@ -122,11 +121,11 @@ public class RemoteSigningStatusTest {
     }
 
     private void assertWorkerResult(String initialState) throws Exception {
-        try (MockWebServer api = new MockWebServer(); MockWebServer status = new MockWebServer()) {
+        try (MockWebServer api = new MockWebServer()) {
             api.start();
-            status.start();
-            String statusUrl = status.url("/status/" + ASSEMBLY_ID).toString();
+            String statusUrl = api.url("/assemblies/" + ASSEMBLY_ID).toString();
             AtomicInteger signingCalls = new AtomicInteger();
+            AtomicInteger statusCalls = new AtomicInteger();
             api.setDispatcher(new Dispatcher() {
                 @Override
                 public MockResponse dispatch(RecordedRequest request) {
@@ -145,6 +144,11 @@ public class RemoteSigningStatusTest {
                                     .setBody(new JSONObject(assemblyJson(initialState, statusUrl))
                                             .put("update_stream_url", api.url("/events").toString()).toString());
                         }
+                        if ("GET".equals(request.getMethod())
+                                && ("/assemblies/" + ASSEMBLY_ID).equals(request.getPath())) {
+                            statusCalls.incrementAndGet();
+                            return assemblyResponse("ASSEMBLY_COMPLETED", statusUrl);
+                        }
                         if ("/events".equals(request.getPath())) {
                             return new MockResponse().setHeader("Content-Type", "text/event-stream")
                                     .setBody("data: assembly_finished\n\n");
@@ -155,7 +159,6 @@ public class RemoteSigningStatusTest {
                     }
                 }
             });
-            status.enqueue(assemblyResponse("ASSEMBLY_COMPLETED", statusUrl));
 
             AndroidAssemblyWorkConfig config = AndroidAssemblyWorkConfig.newBuilder("key")
                     .signatureProvider(api.url("/sign").toString())
@@ -194,11 +197,8 @@ public class RemoteSigningStatusTest {
                 assertEquals(statusUrl, result.getOutputData().getString(AndroidAssemblyUploadWorker.OUTPUT_SSL_URL));
             }
             assertEquals(1, signingCalls.get());
-            assertEquals(needsStatus ? 3 : 2, api.getRequestCount());
-            assertEquals(needsStatus ? 1 : 0, status.getRequestCount());
-            if (needsStatus) {
-                assertEquals("/status/" + ASSEMBLY_ID, status.takeRequest(1, TimeUnit.SECONDS).getPath());
-            }
+            assertEquals(needsStatus ? 4 : 2, api.getRequestCount());
+            assertEquals(needsStatus ? 1 : 0, statusCalls.get());
         }
     }
 

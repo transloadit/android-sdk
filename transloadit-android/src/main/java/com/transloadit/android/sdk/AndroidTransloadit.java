@@ -13,7 +13,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Properties;
 import java.util.Random;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -22,7 +25,25 @@ import okhttp3.Response;
  * Android-friendly extension of the core {@link com.transloadit.sdk.Transloadit} client.
  */
 public class AndroidTransloadit extends com.transloadit.sdk.Transloadit {
-    private static final OkHttpClient ASSEMBLY_HTTP_CLIENT = new OkHttpClient();
+    // Same rules as Transloadit#checkAssemblyUrl in the Java SDK, which is not accessible from this package.
+    private static final Pattern ASSEMBLY_URL = Pattern.compile("(https?://.+)(/assemblies/[a-z0-9]{32})");
+    private static final Pattern API_ORIGIN = Pattern.compile("https?://api2(?:[-.]([a-z0-9-]{1,58}))?\\.transloadit\\.com");
+    private static final Pattern HOST_URL = Pattern.compile("((https?://[^/?#@\\\\\\s]+)(?:/[^?#\\\\\\s]*[^/?#\\\\\\s])?)/*");
+    private static final OkHttpClient ASSEMBLY_HTTP_CLIENT = new OkHttpClient.Builder()
+            .addNetworkInterceptor(chain -> {
+                Response response = chain.proceed(chain.request());
+                String location = response.header("Location");
+                if (response.isRedirect() && location != null) {
+                    HttpUrl from = chain.request().url();
+                    HttpUrl to = from.resolve(location);
+                    if (to != null && !(to.scheme().equals(from.scheme()) && to.host().equals(from.host())
+                            && to.port() == from.port())) {
+                        response.close();
+                        throw new IOException("Refused to follow a redirect to another host.");
+                    }
+                }
+                return response;
+            }).build();
 
     /**
      * Creates a client using inline credentials and a custom host.
@@ -114,15 +135,14 @@ public class AndroidTransloadit extends com.transloadit.sdk.Transloadit {
     /**
      * Fetches status directly from an Assembly's {@code assembly_ssl_url}, which needs no signature.
      *
-     * @param url Assembly status URL, absolute or relative to the configured host
+     * @param url Assembly status URL at the Transloadit API or the configured host, or its path on the configured host
      * @return current Assembly status
      * @throws RequestException if the status request fails
-     * @throws LocalOperationException if reading the response or waiting to retry fails
+     * @throws LocalOperationException if the URL is not an accepted Assembly URL, or waiting to retry fails
      */
     @Override
     public AssemblyResponse getAssemblyByUrl(String url) throws RequestException, LocalOperationException {
-        String fullUrl = url.startsWith("https://") || url.startsWith("http://") ? url : getHostUrl() + url;
-        Request request = new Request.Builder().url(fullUrl)
+        Request request = new Request.Builder().url(resolveAssemblyUrl(url))
                 .header("Transloadit-Client", versionInfo).build();
         int retriesLeft = getRetryAttemptsRequestException();
         while (true) {
@@ -147,6 +167,38 @@ public class AndroidTransloadit extends com.transloadit.sdk.Transloadit {
                 }
             }
         }
+    }
+
+    /**
+     * Checks that a value is an Assembly URL at the Transloadit API or the configured host.
+     *
+     * @param url full URL of the Assembly, or its path on the configured host
+     * @return the URL to request, which always uses HTTPS for the Transloadit API
+     * @throws LocalOperationException if the value is anything else
+     */
+    String resolveAssemblyUrl(@Nullable String url) throws LocalOperationException {
+        Matcher configuredHost = HOST_URL.matcher(getHostUrl());
+        boolean validHost = configuredHost.matches();
+        String fullUrl = url == null ? "" : url;
+        if (validHost && fullUrl.startsWith("/")) {
+            fullUrl = configuredHost.group(1) + fullUrl;
+        }
+        Matcher assemblyUrl = ASSEMBLY_URL.matcher(fullUrl);
+        if (assemblyUrl.matches()) {
+            String endpoint = assemblyUrl.group(1);
+            String path = assemblyUrl.group(2);
+            Matcher apiOrigin = API_ORIGIN.matcher(endpoint);
+            if (apiOrigin.matches()) {
+                // The API also returns api2.<name>.transloadit.com, but its certificate only covers api2-<name>.
+                String name = apiOrigin.group(1) == null ? "" : "-" + apiOrigin.group(1);
+                return "https://api2" + name + ".transloadit.com" + path;
+            }
+            // A proxy with a base path may or may not add it to the URLs in responses.
+            if (validHost && (endpoint.equals(configuredHost.group(1)) || endpoint.equals(configuredHost.group(2)))) {
+                return endpoint + path;
+            }
+        }
+        throw new LocalOperationException("The provided value is not a valid Assembly URL.");
     }
 
     /**
