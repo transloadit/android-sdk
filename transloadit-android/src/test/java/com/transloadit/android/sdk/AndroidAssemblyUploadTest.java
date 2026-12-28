@@ -2,10 +2,12 @@ package com.transloadit.android.sdk;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -18,6 +20,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.Arrays;
@@ -42,9 +45,12 @@ public class AndroidAssemblyUploadTest {
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
 
+    private static final int STORED_BEFORE_DROP = 5;
+
     private final byte[] content = "Hello Android".getBytes();
     private final List<String> uploads = new CopyOnWriteArrayList<>();
-    private final Map<Integer, byte[]> received = new ConcurrentHashMap<>();
+    private final Map<Integer, ByteArrayOutputStream> received = new ConcurrentHashMap<>();
+    private final List<String> uploadOffsets = new CopyOnWriteArrayList<>();
     private final List<String> clientHeaders = new CopyOnWriteArrayList<>();
     private final AtomicBoolean dropNextUpload = new AtomicBoolean();
     private final AtomicReference<Exception> error = new AtomicReference<>();
@@ -76,7 +82,7 @@ public class AndroidAssemblyUploadTest {
         upload(2);
 
         assertEquals(2, uploads.size());
-        assertTrue(!uploads.get(0).equals(uploads.get(1)));
+        assertNotEquals(uploads.get(0), uploads.get(1));
     }
 
     @Test
@@ -84,8 +90,8 @@ public class AndroidAssemblyUploadTest {
         dropNextUpload.set(true);
         upload(1);
 
-        assertTrue(clientHeaders.stream().anyMatch(header -> header.startsWith("HEAD ")));
         assertEquals(1, uploads.size());
+        assertEquals(Arrays.asList("0", Integer.toString(STORED_BEFORE_DROP)), uploadOffsets);
     }
 
     private void upload(int expectedFiles) throws Exception {
@@ -107,16 +113,31 @@ public class AndroidAssemblyUploadTest {
         assembly.addFile(file, "field");
         assembly.saveAsync().get(10, TimeUnit.SECONDS);
 
+        // The store forgets the address once the client has finished the upload.
+        SharedPreferences addresses = context.getSharedPreferences(AndroidAssembly.DEFAULT_PREFERENCE_NAME,
+                Context.MODE_PRIVATE);
         long end = System.currentTimeMillis() + 20000;
-        while (received.size() < expectedFiles && error.get() == null && System.currentTimeMillis() < end) {
+        while ((!isComplete(expectedFiles - 1) || !addresses.getAll().isEmpty() || !sawUpdates()) && error.get() == null
+                && System.currentTimeMillis() < end) {
             Thread.sleep(20);
         }
         assertNull(error.get());
         assertEquals(expectedFiles, received.size());
-        assertArrayEquals(content, received.get(expectedFiles - 1));
+        assertArrayEquals(content, received.get(expectedFiles - 1).toByteArray());
+        assertTrue("The upload has not finished", addresses.getAll().isEmpty());
+        assertTrue("No request for live updates", sawUpdates());
         for (String header : clientHeaders) {
             assertTrue(header, header.contains(" " + transloadit.loadVersionInfo()));
         }
+    }
+
+    private boolean isComplete(int index) {
+        ByteArrayOutputStream data = received.get(index);
+        return data != null && data.size() >= content.length;
+    }
+
+    private boolean sawUpdates() {
+        return clientHeaders.stream().anyMatch(header -> header.startsWith("updates "));
     }
 
     private MockResponse respond(RecordedRequest request) {
@@ -138,17 +159,20 @@ public class AndroidAssemblyUploadTest {
         MockResponse response = new MockResponse().setHeader("Tus-Resumable", "1.0.0");
         if (method.equals("POST")) {
             uploads.add(request.getHeader("Upload-Metadata"));
+            received.put(uploads.size() - 1, new ByteArrayOutputStream());
             return response.setResponseCode(201).setHeader("Location", api.url("/files/" + (uploads.size() - 1)));
         }
+        ByteArrayOutputStream data = received.get(Integer.parseInt(path.substring("/files/".length())));
         if (method.equals("HEAD")) {
-            return response.setHeader("Upload-Offset", 0);
+            return response.setHeader("Upload-Offset", data.size());
         }
+        uploadOffsets.add(request.getHeader("Upload-Offset"));
+        byte[] body = request.getBody().readByteArray();
         if (dropNextUpload.getAndSet(false)) {
+            data.write(body, 0, STORED_BEFORE_DROP);
             return response.setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST);
         }
-        byte[] body = request.getBody().readByteArray();
-        assertTrue(Arrays.equals(content, body));
-        received.put(Integer.parseInt(path.substring("/files/".length())), body);
-        return response.setResponseCode(204).setHeader("Upload-Offset", body.length);
+        data.write(body, 0, body.length);
+        return response.setResponseCode(204).setHeader("Upload-Offset", data.size());
     }
 }

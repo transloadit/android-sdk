@@ -9,11 +9,12 @@ File uploads now continue reliably after a broken connection. This release needs
 - After a broken connection, an upload continues where the server stopped. Before, it could fail although the SDK tried again.
 - Adding the same file to a second Assembly no longer continues the upload of the first one. Before, the second Assembly did not get its file.
 - If a file changes while its upload is paused or interrupted, the upload stops with an error instead of mixing old and new content. The SDK compares the size and the modification time.
-- Aborting before an upload has started, and pausing or resuming while another upload finishes, no longer fail.
+- Pausing or resuming while another upload finishes no longer fails.
+- `abortUploads()` no longer crashes before the uploads have started. It has no effect then: call it once the `Future` of `saveAsync()` is done.
 
 **Please check in your code**
 
-- `resumeUploadsSafely()` returns before the uploads really continue. `true` means that resuming has started. Later errors go to `onAssemblyStatusUpdateFailed`. The same goes for `resumeUploads()`, which no longer throws them.
+- `resumeUploadsSafely()` returns before the uploads really continue. `true` means that resuming has started. Later errors go to `onAssemblyStatusUpdateFailed`. The same goes for `resumeUploads()`, which no longer throws them. If you call `save()` instead of `saveAsync()`, only a listener set with `setAssemblyListener()` gets these errors.
 - The reported progress can go down after a broken connection, because the server may have received less than was sent.
 - Uploads started with an older version start from the beginning after the update.
 - Uploads from an `InputStream` can't be read again. If the connection breaks while sending, they fail with a clear error. Use `addFile(File, name)` where you can.
