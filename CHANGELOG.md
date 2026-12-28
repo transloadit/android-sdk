@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 / 2026-12-28
+
+File uploads now continue reliably after a broken connection. This release needs `com.transloadit.sdk:transloadit:2.3.0`.
+
+**Fixed**
+
+- After a broken connection, an upload continues where the server stopped. Before, it could fail although the SDK tried again.
+- Adding the same file to a second Assembly no longer continues the upload of the first one. Before, the second Assembly did not get its file.
+- If a file changes while its upload is paused or interrupted, the upload stops with an error instead of mixing old and new content. The SDK compares the size and the modification time.
+- Aborting before an upload has started, and pausing or resuming while another upload finishes, no longer fail.
+
+**Please check in your code**
+
+- `resumeUploadsSafely()` returns before the uploads really continue. `true` means that resuming has started. Later errors go to `onAssemblyStatusUpdateFailed`. The same goes for `resumeUploads()`, which no longer throws them.
+- The reported progress can go down after a broken connection, because the server may have received less than was sent.
+- Uploads started with an older version start from the beginning after the update.
+- Uploads from an `InputStream` can't be read again. If the connection breaks while sending, they fail with a clear error. Use `addFile(File, name)` where you can.
+- If you use your own `TusURLStore`: several threads can call it, `remove()` is called after a successful upload, and the keys look different.
+
+**Also new**
+
+- Uploads and live updates now send the name and version of the SDK, like all other requests.
+
 ## 0.2.2 / 2026-12-28
 
 - This release needs `com.transloadit.sdk:transloadit:2.2.5`.

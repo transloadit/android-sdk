@@ -152,9 +152,10 @@ public class AndroidAssembly extends Assembly implements Closeable {
     }
 
     /**
-     * Attempts to resume uploads and reports status via the listener.
+     * Attempts to resume uploads and reports status via the listener. This returns before the uploads really
+     * continue. Later errors go to {@link AndroidAssemblyListener#onAssemblyStatusUpdateFailed(Exception)}.
      *
-     * @return {@code true} if the resume operation succeeded
+     * @return {@code true} if resuming has started
      */
     public boolean resumeUploadsSafely() {
         try {

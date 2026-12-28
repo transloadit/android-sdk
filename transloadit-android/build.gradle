@@ -49,7 +49,12 @@ android {
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
     implementation 'androidx.appcompat:appcompat:1.6.1'
-    api 'com.transloadit.sdk:transloadit:2.2.5'
+    // Android has its own org.json classes. Apps that get this library at compile time fail Android Lint, so it is
+    // only a runtime dependency, which local unit tests of apps can use.
+    api('com.transloadit.sdk:transloadit:2.3.0') {
+        exclude group: 'org.json', module: 'json'
+    }
+    runtimeOnly 'org.json:json:20231013'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'io.tus.android.client:tus-android-client:0.1.10'
     implementation 'io.tus.java.client:tus-java-client:0.5.1'
@@ -164,8 +169,8 @@ afterEvaluate {
                 .withType(ExternalModuleDependency).collect {
                     [it.group, it.name, it.version, 'compile']
                 }.toSet()
-            expected.addAll(configurations.implementation.dependencies
-                .withType(ExternalModuleDependency).collect {
+            expected.addAll((configurations.implementation.dependencies + configurations.runtimeOnly.dependencies)
+                .findAll { it instanceof ExternalModuleDependency }.collect {
                     [it.group, it.name, it.version, 'runtime']
                 })
             if (actual != expected) {

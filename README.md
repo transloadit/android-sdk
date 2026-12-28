@@ -22,7 +22,7 @@ The JARs can be downloaded manually from [Maven Central](https://search.maven.or
 **Gradle:**
 
 ```groovy
-implementation 'com.transloadit.android.sdk:transloadit-android:0.2.0'
+implementation 'com.transloadit.android.sdk:transloadit-android:0.3.0'
 ```
 
 **Maven:**
@@ -31,11 +31,11 @@ implementation 'com.transloadit.android.sdk:transloadit-android:0.2.0'
 <dependency>
   <groupId>com.transloadit.android.sdk</groupId>
   <artifactId>transloadit-android</artifactId>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
-> ℹ️ Signature-based authentication was introduced in `com.transloadit.sdk:transloadit` version **2.1.0** ([java-sdk#95](https://github.com/transloadit/java-sdk/pull/95)). Android SDK 0.2.2 needs **2.2.5** for its escaped IDs and Assembly URL check. When developing locally alongside the Java SDK, place both repositories next to each other (`../java-sdk`) and set `ANDROID_SDK_USE_LOCAL_JAVA_SDK=1` to use the local java-sdk project via dependency substitution.
+> ℹ️ Signature-based authentication was introduced in `com.transloadit.sdk:transloadit` version **2.1.0** ([java-sdk#95](https://github.com/transloadit/java-sdk/pull/95)). Android SDK 0.3.0 needs **2.3.0** for its more reliable uploads. When developing locally alongside the Java SDK, place both repositories next to each other (`../java-sdk`) and set `ANDROID_SDK_USE_LOCAL_JAVA_SDK=1` to use the local java-sdk project via dependency substitution.
 
 ## Usage
 
@@ -196,7 +196,7 @@ assembly.useDirectCallbacks(); // run callbacks on the calling thread
 - Callbacks now fire on the Android main thread by default. If you relied on background delivery, call `assembly.useDirectCallbacks()` or `assembly.setListenerCallbackExecutor(...)`.
 - Prefer external signature generation via `new AndroidTransloadit(key, signatureProvider)`. Passing the secret into your APK still works but is no longer recommended for production.
 - Tests, CI, and examples now execute against the bundled `chameleon.jpg` fixture and require `result: true` on resize steps so SSE result payloads arrive consistently.
-- The SDK depends on `com.transloadit.sdk:transloadit:2.2.5` or newer. Ensure any overrides or local builds are upgraded in lockstep.
+- The SDK depends on `com.transloadit.sdk:transloadit:2.3.0` or newer. Ensure any overrides or local builds are upgraded in lockstep.
 - Persisted tus uploads now live under the SharedPreferences name `transloadit_android_sdk_urls`. If you upgrade from 0.x and rely on resuming uploads saved under the typo’d `tansloadit_android_sdk_urls`, plan a manual migration.
   ```java
   SharedPreferences legacy = context.getSharedPreferences("tansloadit_android_sdk_urls", Context.MODE_PRIVATE);
@@ -214,7 +214,7 @@ assembly.useDirectCallbacks(); // run callbacks on the calling thread
 
 ## Resumable uploads & WorkManager
 
-- Call `pauseUploadsSafely()` / `resumeUploadsSafely()` on `AndroidAssembly` to control active tus uploads without micromanaging exceptions. Errors are routed to `onAssemblyStatusUpdateFailed` so your listener can surface them to the UI.
+- Call `pauseUploadsSafely()` / `resumeUploadsSafely()` on `AndroidAssembly` to control active tus uploads without micromanaging exceptions. Errors are routed to `onAssemblyStatusUpdateFailed` so your listener can surface them to the UI. `resumeUploadsSafely()` returns before the uploads really continue, so an error can also arrive there after it returned `true`.
 - Use unique preference names via `assembly.preferenceName("my_store")` when running multiple concurrent assemblies so tus resume information can be partitioned per job.
 - To move uploads into background execution, build a `OneTimeWorkRequest` with `AndroidAssemblyWorkConfig` and enqueue it through WorkManager:
 
