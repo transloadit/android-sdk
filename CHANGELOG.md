@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 / 2026-12-29
+
+`abortUploads()` now also works before the uploads have started. This release needs `com.transloadit.sdk:transloadit:2.4.0`.
+
+**Fixed**
+
+- `abortUploads()` now also works right after `saveAsync()`. Before, it had no effect until the `Future` was done, and the uploads started anyway.
+- After `abortUploads()`, an upload that was still waiting is no longer started.
+- If files are missing after `abortUploads()` or a failed upload, the SDK closes the connection for events. Before, it stayed open until the server gave up.
+- If `saveAsync()` fails because a file can't be opened, it closes the other files. Before, the next `saveAsync()` uploaded these files again, even if you had removed them from the Assembly.
+
+**Please check in your code**
+
+- If you abort before the SDK has begun to create the Assembly, no Assembly is created. The `Future` fails, and `onUploadFailed` is called with the error "Uploads aborted".
+- If you abort later, `onAssemblyStatusUpdateFailed` is called with the same error. The Assembly itself is not cancelled.
+- With `saveAsync(false)`, the files are sent while the Assembly is created, and can't be aborted any more once this has begun.
+
 ## 0.3.0 / 2026-12-28
 
 File uploads now continue reliably after a broken connection. This release needs `com.transloadit.sdk:transloadit:2.3.0`.

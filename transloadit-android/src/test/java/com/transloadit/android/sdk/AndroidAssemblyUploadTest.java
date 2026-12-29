@@ -2,14 +2,19 @@ package com.transloadit.android.sdk;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
 
 import androidx.test.core.app.ApplicationProvider;
+
+import com.transloadit.sdk.exceptions.LocalOperationException;
+import com.transloadit.sdk.response.AssemblyResponse;
 
 import org.junit.After;
 import org.junit.Before;
@@ -22,12 +27,18 @@ import org.robolectric.annotation.Config;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -54,6 +65,8 @@ public class AndroidAssemblyUploadTest {
     private final List<String> clientHeaders = new CopyOnWriteArrayList<>();
     private final AtomicBoolean dropNextUpload = new AtomicBoolean();
     private final AtomicReference<Exception> error = new AtomicReference<>();
+    private final AtomicReference<Runnable> whileCreating = new AtomicReference<>(() -> { });
+    private final List<String> errors = new CopyOnWriteArrayList<>();
     private MockWebServer api;
     private File file;
 
@@ -92,6 +105,109 @@ public class AndroidAssemblyUploadTest {
 
         assertEquals(1, uploads.size());
         assertEquals(Arrays.asList("0", Integer.toString(STORED_BEFORE_DROP)), uploadOffsets);
+    }
+
+    @Test
+    public void abortBeforeThreadStartsCreatesNoAssembly() throws Exception {
+        abortBeforeThreadStarts(newAssembly());
+        assertEquals(0, api.getRequestCount());
+    }
+
+    @Test
+    public void abortBeforeThreadStartsIsReportedOnceAfterEarlierUpload() throws Exception {
+        AndroidAssembly assembly = newAssembly();
+        assembly.saveAsync().get(10, TimeUnit.SECONDS);
+        awaitUpload();
+
+        abortBeforeThreadStarts(assembly);
+        assertEquals(1, uploads.size());
+    }
+
+    private void abortBeforeThreadStarts(AndroidAssembly assembly) throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            executor.submit(() -> start.await(10, TimeUnit.SECONDS));
+            Field field = AndroidAssembly.class.getDeclaredField("executor");
+            field.setAccessible(true);
+            field.set(assembly, executor);
+
+            Future<AssemblyResponse> future = assembly.saveAsync();
+            assembly.abortUploads();
+            start.countDown();
+
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> future.get(10, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof LocalOperationException);
+            assertEquals(Arrays.asList("upload: Uploads aborted"), errors);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void abortOfCancelledSaveDoesNotAffectNextSave() throws Exception {
+        AndroidAssembly assembly = newAssembly();
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            executor.submit(() -> start.await(10, TimeUnit.SECONDS));
+            Field field = AndroidAssembly.class.getDeclaredField("executor");
+            field.setAccessible(true);
+            field.set(assembly, executor);
+            Future<AssemblyResponse> future = assembly.saveAsync();
+            assembly.abortUploads();
+            assertTrue(future.cancel(false));
+        } finally {
+            executor.shutdownNow();
+        }
+
+        assembly.save(true);
+        awaitUpload();
+        assertTrue(errors.toString(), errors.isEmpty());
+    }
+
+    @Test
+    public void abortWhileAssemblyIsCreatedStartsNoUpload() throws Exception {
+        AndroidAssembly assembly = newAssembly();
+        whileCreating.set(assembly::abortUploads);
+        assembly.saveAsync().get(10, TimeUnit.SECONDS);
+
+        assertEquals(Arrays.asList("status: Uploads aborted"), errors);
+        assertTrue(uploads.isEmpty());
+        assertFalse(sawUpdates());
+
+        whileCreating.set(() -> { });
+        assembly.saveAsync().get(10, TimeUnit.SECONDS);
+        awaitUpload();
+        assertEquals(1, errors.size());
+    }
+
+    private AndroidAssembly newAssembly() {
+        AndroidTransloadit transloadit = new AndroidTransloadit("key", "secret",
+                api.url("/").toString().replaceAll("/$", ""));
+        AndroidAssembly assembly = transloadit.newAssembly(new AndroidAssemblyListener() {
+            @Override
+            public void onUploadFailed(Exception exception) {
+                errors.add("upload: " + exception.getMessage());
+            }
+
+            @Override
+            public void onAssemblyStatusUpdateFailed(Exception exception) {
+                errors.add("status: " + exception.getMessage());
+            }
+        }, ApplicationProvider.getApplicationContext());
+        assembly.useDirectCallbacks();
+        assembly.addFile(file, "field");
+        return assembly;
+    }
+
+    private void awaitUpload() throws Exception {
+        long end = System.currentTimeMillis() + 20000;
+        while (!isComplete(0) && System.currentTimeMillis() < end) {
+            Thread.sleep(20);
+        }
+        assertArrayEquals(content, received.get(0).toByteArray());
     }
 
     private void upload(int expectedFiles) throws Exception {
@@ -143,6 +259,7 @@ public class AndroidAssemblyUploadTest {
     private MockResponse respond(RecordedRequest request) {
         String path = request.getPath();
         if (path.startsWith("/assemblies")) {
+            whileCreating.get().run();
             String url = api.url(path).toString();
             return new MockResponse().setBody("{\"ok\":\"ASSEMBLY_UPLOADING\",\"assembly_url\":\"" + url
                     + "\",\"assembly_ssl_url\":\"" + url + "\",\"tus_url\":\"" + api.url("/files")

@@ -26,6 +26,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.tus.android.client.TusPreferencesURLStore;
+import io.tus.java.client.ProtocolException;
 import io.tus.java.client.TusURLStore;
 
 /**
@@ -53,6 +54,11 @@ public class AndroidAssembly extends Assembly implements Closeable {
     private final ExecutorService executor;
     private final Executor mainThreadExecutor;
     private volatile Executor listenerExecutor;
+    private final Object abortLock = new Object();
+    // The saveAsync() whose uploads have not been handed over to the Java SDK yet, or null.
+    private PendingSave pendingSave;
+    // The thread whose abort is not reported by the Java SDK, or null.
+    private volatile Thread mutedThread;
 
     /**
      * Creates a new Android-aware assembly wrapper.
@@ -99,9 +105,13 @@ public class AndroidAssembly extends Assembly implements Closeable {
      */
     public Future<AssemblyResponse> saveAsync(boolean isResumable) {
         setAssemblyListener(createListenerAdapter());
+        PendingSave save = new PendingSave();
+        synchronized (abortLock) {
+            pendingSave = save;
+        }
         Callable<AssemblyResponse> task = () -> {
             try {
-                return AndroidAssembly.super.save(isResumable);
+                return saveUnlessAborted(save, isResumable);
             } catch (LocalOperationException | RequestException e) {
                 dispatchListener(l -> l.onUploadFailed(e));
                 throw e;
@@ -111,6 +121,74 @@ public class AndroidAssembly extends Assembly implements Closeable {
             }
         };
         return executor.submit(task);
+    }
+
+    private AssemblyResponse saveUnlessAborted(PendingSave save, boolean isResumable)
+            throws LocalOperationException, RequestException {
+        try {
+            synchronized (abortLock) {
+                if (save.isAborted) {
+                    throw new LocalOperationException("Uploads aborted");
+                }
+                save.hasStarted = true;
+            }
+            return super.save(isResumable);
+        } finally {
+            synchronized (abortLock) {
+                // A callback may already have called saveAsync() again.
+                if (pendingSave == save) {
+                    pendingSave = null;
+                }
+            }
+        }
+    }
+
+    /**
+     * Aborts all uploads. This also works right after {@link #saveAsync()}, before its thread has started. In that case
+     * no Assembly is created: the {@link Future} fails, and {@link AndroidAssemblyListener#onUploadFailed(Exception)}
+     * is called. Otherwise {@link AndroidAssemblyListener#onAssemblyStatusUpdateFailed(Exception)} is called. An
+     * Assembly which was already created is not cancelled.
+     * With {@code saveAsync(false)}, the files are sent while creating the Assembly, and cannot be aborted any more once
+     * this has begun.
+     */
+    @Override
+    public void abortUploads() {
+        synchronized (abortLock) {
+            if (pendingSave != null) {
+                pendingSave.isAborted = true;
+                if (!pendingSave.hasStarted) {
+                    // Reported once by onUploadFailed, and not also for the uploads of an earlier save.
+                    mutedThread = Thread.currentThread();
+                }
+            }
+        }
+        try {
+            super.abortUploads();
+        } finally {
+            if (mutedThread == Thread.currentThread()) {
+                mutedThread = null;
+            }
+        }
+    }
+
+    /**
+     * Hands the uploads over to the Java SDK, unless they were aborted before it knew about them.
+     *
+     * @param response the created Assembly
+     * @throws IOException       if a file cannot be read
+     * @throws ProtocolException if an upload fails
+     */
+    @Override
+    protected void handleTusUpload(AssemblyResponse response) throws IOException, ProtocolException {
+        boolean isAborted;
+        synchronized (abortLock) {
+            isAborted = pendingSave != null && pendingSave.hasStarted && pendingSave.isAborted;
+            pendingSave = null;
+        }
+        if (isAborted) {
+            super.abortUploads();
+        }
+        super.handleTusUpload(response);
     }
 
     /**
@@ -186,6 +264,9 @@ public class AndroidAssembly extends Assembly implements Closeable {
 
             @Override
             public void onError(Exception error) {
+                if (mutedThread == Thread.currentThread()) {
+                    return;
+                }
                 dispatchListener(l -> l.onAssemblyStatusUpdateFailed(error));
             }
 
@@ -239,6 +320,11 @@ public class AndroidAssembly extends Assembly implements Closeable {
     @Override
     public void close() throws IOException {
         // no per-instance resources to close; executor is shared.
+    }
+
+    private static class PendingSave {
+        private boolean hasStarted = false;
+        private boolean isAborted = false;
     }
 
     private static class MainThreadExecutor implements Executor {
