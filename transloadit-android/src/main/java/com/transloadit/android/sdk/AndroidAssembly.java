@@ -192,6 +192,27 @@ public class AndroidAssembly extends Assembly implements Closeable {
     }
 
     /**
+     * Creates the Assembly with this ID. The API refuses an ID which it has already used.
+     */
+    void useAssemblyId(String id) {
+        assemblyId = id;
+    }
+
+    /**
+     * Uploads the files which an existing Assembly still waits for. Uploads that were interrupted go on where the
+     * server stopped, if they use the same preferences. This does not wait for the uploads or the Assembly. Errors of
+     * the uploads go to {@link AndroidAssemblyListener#onAssemblyStatusUpdateFailed(Exception)}.
+     *
+     * @param status current status of the Assembly
+     * @throws IOException if a file cannot be read
+     * @throws ProtocolException if an upload cannot be started
+     */
+    void continueUploads(AssemblyResponse status) throws IOException, ProtocolException {
+        setAssemblyListener(createListenerAdapter());
+        handleTusUpload(status);
+    }
+
+    /**
      * Overrides the executor used for dispatching listener callbacks.
      *
      * @param executor executor that should receive listener callbacks

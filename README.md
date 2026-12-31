@@ -22,7 +22,7 @@ The JARs can be downloaded manually from [Maven Central](https://search.maven.or
 **Gradle:**
 
 ```groovy
-implementation 'com.transloadit.android.sdk:transloadit-android:0.4.0'
+implementation 'com.transloadit.android.sdk:transloadit-android:0.5.0'
 ```
 
 **Maven:**
@@ -31,11 +31,11 @@ implementation 'com.transloadit.android.sdk:transloadit-android:0.4.0'
 <dependency>
   <groupId>com.transloadit.android.sdk</groupId>
   <artifactId>transloadit-android</artifactId>
-  <version>0.4.0</version>
+  <version>0.5.0</version>
 </dependency>
 ```
 
-> ℹ️ Signature-based authentication was introduced in `com.transloadit.sdk:transloadit` version **2.1.0** ([java-sdk#95](https://github.com/transloadit/java-sdk/pull/95)). Android SDK 0.4.0 needs **2.4.0** to abort uploads at any time. When developing locally alongside the Java SDK, place both repositories next to each other (`../java-sdk`) and set `ANDROID_SDK_USE_LOCAL_JAVA_SDK=1` to use the local java-sdk project via dependency substitution.
+> ℹ️ Signature-based authentication was introduced in `com.transloadit.sdk:transloadit` version **2.1.0** ([java-sdk#95](https://github.com/transloadit/java-sdk/pull/95)). Android SDK 0.5.0 needs **2.6.0** or newer. When developing locally alongside the Java SDK, place both repositories next to each other (`../java-sdk`) and set `ANDROID_SDK_USE_LOCAL_JAVA_SDK=1` to use the local java-sdk project via dependency substitution.
 
 ## Usage
 
@@ -47,7 +47,7 @@ The SDK supports two authentication methods:
 
 #### 1. Traditional Authentication (with Secret Key)
 
-⚠️ **Security Warning**: Including your secret key in the Android app is a security risk as APK files can be decompiled to extract secrets. Use this method only for development or internal apps.
+Don't put your Auth Secret in an app. Anyone can decompile an APK file and read it. Use this method only for development or internal apps.
 
 ```java
 AndroidTransloadit transloadit = new AndroidTransloadit("YOUR_KEY", "YOUR_SECRET");
@@ -66,6 +66,7 @@ SignatureProvider signatureProvider = new SignatureProvider() {
         // This is just an example - implement according to your backend API
         HttpURLConnection conn = (HttpURLConnection) new URL("https://your-backend.com/sign").openConnection();
         conn.setRequestMethod("POST");
+        conn.setInstanceFollowRedirects(false); // Fails if your server redirects, see below
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json");
         conn.getOutputStream().write(paramsJson.getBytes());
@@ -196,7 +197,7 @@ assembly.useDirectCallbacks(); // run callbacks on the calling thread
 - Callbacks now fire on the Android main thread by default. If you relied on background delivery, call `assembly.useDirectCallbacks()` or `assembly.setListenerCallbackExecutor(...)`.
 - Prefer external signature generation via `new AndroidTransloadit(key, signatureProvider)`. Passing the secret into your APK still works but is no longer recommended for production.
 - Tests, CI, and examples now execute against the bundled `chameleon.jpg` fixture and require `result: true` on resize steps so SSE result payloads arrive consistently.
-- The SDK depends on `com.transloadit.sdk:transloadit:2.4.0` or newer. Ensure any overrides or local builds are upgraded in lockstep.
+- The SDK depends on `com.transloadit.sdk:transloadit:2.6.0` or newer. Ensure any overrides or local builds are upgraded in lockstep.
 - Addresses of paused uploads live under the SharedPreferences name `transloadit_android_sdk_urls`. Uploads paused with a version before 0.3.0 can't be continued: they start from the beginning. You can delete the old `tansloadit_android_sdk_urls` preferences.
 
 ## Resumable uploads & WorkManager
@@ -219,7 +220,29 @@ AndroidAssemblyWorkConfig config = AndroidAssemblyWorkConfig
 WorkManager.getInstance(context).enqueue(config.toWorkRequest());
 ```
 
-The WorkManager signing endpoint must return a JSON object with a `signature` field, as in the backend example above. The session token must be valid when the worker requests the signature.
+The WorkManager signing endpoint must return a JSON object with a `signature` field, as in the backend example above. Redirects are not followed.
+
+The headers for your signing endpoint are not stored on the device. Android can end the process of your app and start it again later for the upload. Register the headers in your `Application` class, so that the worker finds them then:
+
+```java
+public class MyApplication extends Application {
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        AndroidAssemblyUploadWorker.setCredentials(new AndroidAssemblyWorkCredentials() {
+            @Override
+            public Map<String, String> getSignatureProviderHeaders(String signatureProviderUrl) {
+                // Called on a background thread each time a worker creates an Assembly.
+                return Collections.singletonMap("Authorization", "Bearer " + loadSessionToken());
+            }
+        });
+    }
+}
+```
+
+These headers replace the ones of `addSignatureProviderHeader()`. Without them, an upload that runs after a restart of the app fails with an error that names `setCredentials()`. The same goes for an Auth Secret given to `newBuilder(key, secret)`: override `getAuthSecret()` as well if an internal app uses one. The other options of the upload are stored until it is done, including the URL of the signing endpoint, `params` and the file paths, so don't put secrets there.
+
+If Android interrupts the job, the next run continues the same Assembly and the uploads that are not complete. For this, the SDK stores the ID of the Assembly in the SharedPreferences `transloadit_android_sdk_work`. A later background upload deletes the ones that are older than 30 days. Keep the files until the job is done, and don't change them. With `resumable(false)`, files can't be continued: the next run waits for the result, or starts again if the Assembly has ended without its files.
 
 `AndroidAssemblyUploadWorker` waits for uploads (and, optionally, SSE completion) on a background thread so your app can survive process death or move long-running jobs out of the foreground.
 

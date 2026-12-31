@@ -68,6 +68,8 @@ public class SignatureProviderExample {
             try {
                 // Configure the request
                 conn.setRequestMethod("POST");
+                // Fails if your server redirects, see below
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestProperty("Content-Type", "application/json");
                 conn.setRequestProperty("Authorization", "Bearer " + authToken);
                 conn.setDoOutput(true);

@@ -10,6 +10,9 @@ import java.io.File
 
 /**
  * Helper for enqueuing Transloadit uploads via WorkManager.
+ *
+ * The Auth Secret and the headers are not stored on the device. An app that uses them should also call
+ * `AndroidAssemblyUploadWorker.setCredentials()` in `Application.onCreate()`, for uploads that run after a restart.
  */
 object WorkManagerSample {
     private const val UNIQUE_WORK_NAME = "transloadit-workmanager-sample"

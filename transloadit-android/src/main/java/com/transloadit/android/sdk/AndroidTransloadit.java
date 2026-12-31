@@ -9,6 +9,8 @@ import com.transloadit.sdk.exceptions.LocalOperationException;
 import com.transloadit.sdk.exceptions.RequestException;
 import com.transloadit.sdk.response.AssemblyResponse;
 
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Properties;
@@ -147,7 +149,7 @@ public class AndroidTransloadit extends com.transloadit.sdk.Transloadit {
         int retriesLeft = getRetryAttemptsRequestException();
         while (true) {
             try (Response response = ASSEMBLY_HTTP_CLIENT.newCall(request).execute()) {
-                return new AssemblyResponse(response);
+                return checkStatus(new AssemblyResponse(response));
             } catch (IOException e) {
                 boolean qualified = false;
                 for (String error : getQualifiedErrorsForRetry()) {
@@ -167,6 +169,27 @@ public class AndroidTransloadit extends com.transloadit.sdk.Transloadit {
                 }
             }
         }
+    }
+
+    /**
+     * Checks that an answer is the status of an Assembly or an error of the API, and not for example the HTML page of a
+     * proxy.
+     */
+    private static AssemblyResponse checkStatus(AssemblyResponse response) throws RequestException {
+        try {
+            JSONObject json = response.json();
+            if (isText(json.opt("ok")) || isText(json.opt("error"))) {
+                return response;
+            }
+        } catch (Exception e) {
+            // Reported below. The JSONException of Android is a checked exception that the Java SDK does not declare.
+        }
+        throw new RequestException("The API answered with HTTP status " + response.status()
+                + ", but without the status of an Assembly.");
+    }
+
+    private static boolean isText(Object value) {
+        return value instanceof String && !((String) value).isEmpty();
     }
 
     /**

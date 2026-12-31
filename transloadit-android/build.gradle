@@ -51,7 +51,7 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.6.1'
     // Android has its own org.json classes. Apps that get this library at compile time fail Android Lint, so it is
     // only a runtime dependency, which local unit tests of apps can use.
-    api('com.transloadit.sdk:transloadit:2.4.0') {
+    api('com.transloadit.sdk:transloadit:2.6.0') {
         exclude group: 'org.json', module: 'json'
     }
     runtimeOnly 'org.json:json:20231013'

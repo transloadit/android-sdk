@@ -2,6 +2,7 @@ package com.transloadit.android.sdk;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 import androidx.work.Constraints;
 import androidx.work.Data;
 import androidx.work.NetworkType;
@@ -12,13 +13,16 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -27,6 +31,9 @@ import java.util.concurrent.TimeUnit;
 public final class AndroidAssemblyWorkConfig {
     static final String CONFIG_JSON_KEY = "transloadit.work.config";
     private static final String CONFIG_VERSION = "1";
+    // Credentials by the ID which is stored instead of them. They are only kept in memory.
+    // Nothing removes them before the process ends, because a job does not tell when it needs them for the last time.
+    private static final Map<String, Credentials> CREDENTIALS = new HashMap<>();
 
     private final String authKey;
     private final String authSecret;
@@ -41,6 +48,8 @@ public final class AndroidAssemblyWorkConfig {
     private final String preferenceName;
     private final JSONObject params;
     private final List<FileSpec> files;
+    private final boolean needsAuthSecret;
+    private final boolean needsSignatureProviderHeaders;
 
     private AndroidAssemblyWorkConfig(Builder builder) {
         this.authKey = builder.authKey;
@@ -56,6 +65,8 @@ public final class AndroidAssemblyWorkConfig {
         this.signatureProviderUrl = builder.signatureProviderUrl;
         this.signatureProviderMethod = builder.signatureProviderMethod;
         this.signatureProviderHeaders = Collections.unmodifiableMap(new LinkedHashMap<>(builder.signatureProviderHeaders));
+        this.needsAuthSecret = builder.needsAuthSecret || (authSecret != null && !authSecret.isEmpty());
+        this.needsSignatureProviderHeaders = builder.needsSignatureProviderHeaders || !signatureProviderHeaders.isEmpty();
     }
 
     /**
@@ -66,7 +77,8 @@ public final class AndroidAssemblyWorkConfig {
     }
 
     /**
-     * @return Transloadit API secret, or {@code null} when using an external signature provider.
+     * @return Transloadit API secret, or {@code null} when using an external signature provider, or when this
+     * configuration was restored after the process of the app had ended.
      */
     public String getAuthSecret() {
         return authSecret;
@@ -89,10 +101,25 @@ public final class AndroidAssemblyWorkConfig {
     }
 
     /**
-     * @return additional headers attached to signature provider requests.
+     * @return additional headers attached to signature provider requests. They are empty when this configuration was
+     * restored after the process of the app had ended.
      */
     public Map<String, String> getSignatureProviderHeaders() {
         return signatureProviderHeaders;
+    }
+
+    /**
+     * @return whether this configuration was built with an Auth Secret, even if that is not available any more.
+     */
+    boolean needsAuthSecret() {
+        return needsAuthSecret;
+    }
+
+    /**
+     * @return whether this configuration was built with headers, even if these are not available any more.
+     */
+    boolean needsSignatureProviderHeaders() {
+        return needsSignatureProviderHeaders;
     }
 
     /**
@@ -117,14 +144,14 @@ public final class AndroidAssemblyWorkConfig {
     }
 
     /**
-     * @return maximum time in milliseconds to wait for completion status updates.
+     * @return maximum time in milliseconds to wait for completion once all files are uploaded.
      */
     public long getCompletionTimeoutMillis() {
         return completionTimeoutMillis;
     }
 
     /**
-     * @return maximum time in milliseconds to wait for the initial save response.
+     * @return maximum time in milliseconds to wait for the initial save response, and after it for the uploads.
      */
     public long getUploadTimeoutMillis() {
         return uploadTimeoutMillis;
@@ -152,7 +179,19 @@ public final class AndroidAssemblyWorkConfig {
     }
 
     /**
-     * Serializes this configuration into WorkManager input data.
+     * @return the same value for each configuration that leads to the same Assembly. Credentials and timeouts do not
+     * matter for that, and neither does the name of the preferences: with another one, only the uploads start again.
+     */
+    String getFingerprint() {
+        JSONArray input = new JSONArray().put(authKey).put(hostUrl).put(resumable).put(params);
+        for (FileSpec spec : files) {
+            input.put(spec.toJson());
+        }
+        return UUID.nameUUIDFromBytes(input.toString().getBytes(Charset.forName("UTF-8"))).toString();
+    }
+
+    /**
+     * Serializes this configuration into WorkManager input data. See {@link #toJson()} for what is left out.
      *
      * @return {@link Data} representation of the config
      */
@@ -163,7 +202,10 @@ public final class AndroidAssemblyWorkConfig {
     }
 
     /**
-     * Serializes the configuration to JSON for persistence.
+     * Serializes the configuration to JSON for persistence. The Auth Secret and the headers of the signature provider
+     * are left out, because they must not be stored on the device. {@link #fromJson(JSONObject)} restores them as long
+     * as the process of the app lives. After that, {@link AndroidAssemblyUploadWorker} gets them from the
+     * {@link AndroidAssemblyWorkCredentials} of the app.
      *
      * @return JSON representation of the config
      */
@@ -172,8 +214,12 @@ public final class AndroidAssemblyWorkConfig {
             JSONObject json = new JSONObject();
             json.put("version", CONFIG_VERSION);
             json.put("authKey", authKey);
-            if (authSecret != null) {
-                json.put("authSecret", authSecret);
+            if (needsAuthSecret || needsSignatureProviderHeaders) {
+                JSONObject credentials = new JSONObject();
+                credentials.put("id", Credentials.remember(authSecret, signatureProviderHeaders));
+                credentials.put("authSecret", needsAuthSecret);
+                credentials.put("headers", needsSignatureProviderHeaders);
+                json.put("credentials", credentials);
             }
             json.put("hostUrl", hostUrl);
             json.put("resumable", resumable);
@@ -191,11 +237,6 @@ public final class AndroidAssemblyWorkConfig {
                 JSONObject sig = new JSONObject();
                 sig.put("url", signatureProviderUrl);
                 sig.put("method", signatureProviderMethod);
-                JSONObject headers = new JSONObject();
-                for (Map.Entry<String, String> entry : signatureProviderHeaders.entrySet()) {
-                    headers.put(entry.getKey(), entry.getValue());
-                }
-                sig.put("headers", headers);
                 json.put("signatureProvider", sig);
             }
             return json;
@@ -232,6 +273,7 @@ public final class AndroidAssemblyWorkConfig {
                 throw new IllegalArgumentException("Unsupported config version: " + version);
             }
             Builder builder = new Builder(json.getString("authKey"));
+            // Version 0.4.0 and earlier stored the Auth Secret and the headers.
             if (json.has("authSecret")) {
                 builder.authSecret(json.getString("authSecret"));
             }
@@ -267,6 +309,12 @@ public final class AndroidAssemblyWorkConfig {
                         builder.addSignatureProviderHeader(key, headers.optString(key, ""));
                     }
                 }
+            }
+            JSONObject credentials = json.optJSONObject("credentials");
+            if (credentials != null) {
+                builder.needsAuthSecret = credentials.optBoolean("authSecret");
+                builder.needsSignatureProviderHeaders = credentials.optBoolean("headers");
+                Credentials.restore(credentials.optString("id"), builder);
             }
             return builder.build();
         } catch (JSONException e) {
@@ -335,13 +383,16 @@ public final class AndroidAssemblyWorkConfig {
         private String signatureProviderUrl;
         private String signatureProviderMethod = "POST";
         private final Map<String, String> signatureProviderHeaders = new LinkedHashMap<>();
+        private boolean needsAuthSecret;
+        private boolean needsSignatureProviderHeaders;
 
         private Builder(String authKey) {
             this.authKey = Objects.requireNonNull(authKey, "authKey");
         }
 
         /**
-         * Sets the Transloadit API secret for inline signing.
+         * Sets the Transloadit API secret for inline signing. Don't put your Auth Secret in an app.
+         * It is not stored on the device, see {@link AndroidAssemblyWorkCredentials}.
          *
          * @param authSecret secret corresponding to {@code authKey}
          * @return this builder
@@ -376,9 +427,11 @@ public final class AndroidAssemblyWorkConfig {
         }
 
         /**
-         * Configures whether the worker should wait for assembly completion.
+         * Configures whether the worker should wait for assembly completion. It always waits until the Assembly has all
+         * files.
          *
-         * @param waitForCompletion {@code true} to wait for completion before finishing the job
+         * @param waitForCompletion {@code true} to wait for completion before finishing the job, {@code false} to finish
+         *                          it without the results
          * @return this builder
          */
         public Builder waitForCompletion(boolean waitForCompletion) {
@@ -387,7 +440,7 @@ public final class AndroidAssemblyWorkConfig {
         }
 
         /**
-         * Sets the timeout for waiting on completion status updates.
+         * Sets the timeout for waiting on completion. It starts once all files are uploaded.
          *
          * @param completionTimeoutMillis timeout in milliseconds
          * @return this builder
@@ -401,7 +454,7 @@ public final class AndroidAssemblyWorkConfig {
         }
 
         /**
-         * Sets the timeout for waiting on the initial upload response.
+         * Sets the timeout for waiting on the initial upload response, and after it for the uploads.
          *
          * @param uploadTimeoutMillis timeout in milliseconds
          * @return this builder
@@ -497,7 +550,8 @@ public final class AndroidAssemblyWorkConfig {
         }
 
         /**
-         * Adds a header that will be included when contacting the external signature provider.
+         * Adds a header that will be included when contacting the external signature provider. Headers are not stored
+         * on the device, see {@link AndroidAssemblyWorkCredentials}.
          *
          * @param key header name
          * @param value header value
@@ -514,10 +568,56 @@ public final class AndroidAssemblyWorkConfig {
          * @return finalized {@link AndroidAssemblyWorkConfig}
          */
         public AndroidAssemblyWorkConfig build() {
-            if ((authSecret == null || authSecret.isEmpty()) && signatureProviderUrl == null) {
+            if (!needsAuthSecret && (authSecret == null || authSecret.isEmpty()) && signatureProviderUrl == null) {
                 throw new IllegalStateException("Either authSecret or signatureProvider must be provided");
             }
             return new AndroidAssemblyWorkConfig(this);
+        }
+    }
+
+    /**
+     * The values of a configuration which are not stored on the device.
+     */
+    private static final class Credentials {
+        private final String authSecret;
+        private final Map<String, String> headers;
+
+        private Credentials(@Nullable String authSecret, Map<String, String> headers) {
+            this.authSecret = authSecret;
+            this.headers = headers;
+        }
+
+        /** Keeps the values in memory and returns their ID. Equal values share one ID. */
+        static String remember(@Nullable String authSecret, Map<String, String> headers) {
+            synchronized (CREDENTIALS) {
+                for (Map.Entry<String, Credentials> entry : CREDENTIALS.entrySet()) {
+                    Credentials known = entry.getValue();
+                    if (Objects.equals(known.authSecret, authSecret) && known.headers.equals(headers)) {
+                        return entry.getKey();
+                    }
+                }
+                String id = UUID.randomUUID().toString();
+                CREDENTIALS.put(id, new Credentials(authSecret, headers));
+                return id;
+            }
+        }
+
+        static void restore(String id, Builder builder) {
+            synchronized (CREDENTIALS) {
+                Credentials known = CREDENTIALS.get(id);
+                if (known != null) {
+                    builder.authSecret = known.authSecret;
+                    builder.signatureProviderHeaders.putAll(known.headers);
+                }
+            }
+        }
+    }
+
+    /** Forgets all credentials, like the end of the process does. */
+    @VisibleForTesting
+    static void forgetCredentialsForTesting() {
+        synchronized (CREDENTIALS) {
+            CREDENTIALS.clear();
         }
     }
 
