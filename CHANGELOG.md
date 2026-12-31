@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.0 / 2026-12-31
+
+This release needs `com.transloadit.sdk:transloadit:2.6.0`.
+
+**Fixed**
+
+- Background uploads no longer store your Auth Secret or your signature provider's headers on the device. On Android 5.1 and older, a device backup could contain them.
+- Background uploads no longer follow redirects from your signature server.
+- A background upload that runs again now continues its Assembly, and its files where the server stopped. Before, each run created a new Assembly and sent all files again. It only creates another Assembly if the first one was never created, has ended without its files, or if you have updated the job with other files or params.
+- A background upload is no longer reported as failed if its Assembly has finished, but the last status request or the connection for events broke.
+- If the API or a proxy answers the creation of an Assembly with something else than JSON, a background upload fails, unless the HTTP status is 429 or 5xx. Before, it was tried again and could create an Assembly each time.
+- If the server refuses a file for good, a background upload fails. Before, it was tried again without end.
+- If the Assembly of a background upload ends before it has all files, the next run creates another one, but at most five times. Then the upload fails.
+- With `waitForCompletion(false)`, a background upload is only reported as done once all files are uploaded.
+- If WorkManager stops a background upload, its file uploads stop as well. With `resumable(false)`, a request that has already started still runs to its end.
+
+**Please check in your code**
+
+- Call `AndroidAssemblyUploadWorker.setCredentials()` in `Application.onCreate()` if your background uploads use an Auth Secret or `addSignatureProviderHeader()`. Otherwise a waiting upload is lost if Android ends the process of your app before the upload runs: it fails when the app starts again. The README has an example.
+- Version 0.4.0 and earlier stored the Auth Secret and the headers as plain text in the database of WorkManager, together with each background upload. This update does not remove them. They stay until the upload is done and WorkManager deletes the finished job. It does that when your app starts at least one day after the job was last scheduled. A job that never finishes keeps them until you cancel it.
+- If your signature server answers background uploads with a redirect, configure its final address. The upload now fails with a clear error.
+- If the connection breaks before the API has confirmed a new Assembly, a background upload is now tried again instead of failing, because the Assembly may exist. The same goes if your signature server can't be reached. Cancel the job if you don't want that.
+- The upload timeout and the completion timeout of a background upload now count separately, also in the first run: the completion timeout starts once all files are uploaded.
+- `getAssemblyByUrl()` throws a `RequestException` if the answer is not JSON, or contains neither `ok` nor `error`.
+- `AndroidAssemblyWorkConfig#toJson()` and `toInputData()` no longer contain the Auth Secret and the headers of the signature provider. `fromJson()` and `fromInputData()` only restore them while the process of your app lives.
+
 ## 0.4.0 / 2026-12-29
 
 `abortUploads()` now also works before the uploads have started. This release needs `com.transloadit.sdk:transloadit:2.4.0`.

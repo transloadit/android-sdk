@@ -257,7 +257,7 @@ public class AndroidAssemblyUploadTest {
     }
 
     private MockResponse respond(RecordedRequest request) {
-        String path = request.getPath();
+        String path = request.getRequestUrl().encodedPath();
         if (path.startsWith("/assemblies")) {
             whileCreating.get().run();
             String url = api.url(path).toString();
